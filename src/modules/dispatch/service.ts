@@ -4,6 +4,7 @@ import { pool, withTransaction } from '../../db/pool';
 import { AppError } from '../../middleware/errorHandler';
 import { redis } from '../../redis/client';
 import { REDIS_KEYS, riderMetaKey, riderOrdersKey } from '../../redis/keys';
+import { incrementMetric } from '../../redis/metrics';
 import { mapOrder, type OrderDto, type OrderRow } from '../orders/mapper';
 import { publishOrderEvent } from '../orders/service';
 import { evaluateBatchDetour } from './batching';
@@ -101,7 +102,7 @@ export async function dispatchOrder(
     );
     const order = orderRes.rows[0];
     if (!order || order.status !== 'READY' || order.assigned_rider_id !== null) {
-      return { skip: true as const, order: null };
+      return { skip: true as const, order: null, expiredCount: 0 };
     }
 
     const offerRes = await client.query<{
@@ -117,9 +118,10 @@ export async function dispatchOrder(
       [orderId]
     );
 
+    let expiredCount = 0;
     for (const offer of offerRes.rows) {
       if (!offer.is_expired) {
-        return { skip: true as const, order: null };
+        return { skip: true as const, order: null, expiredCount };
       }
 
       const expired = await client.query(
@@ -130,6 +132,7 @@ export async function dispatchOrder(
         [offer.id]
       );
       if (expired.rows.length > 0) {
+        expiredCount += 1;
         await client.query(
           `UPDATE orders
            SET offer_timeout_count = offer_timeout_count + 1, updated_at = NOW()
@@ -144,8 +147,12 @@ export async function dispatchOrder(
       }
     }
 
-    return { skip: false as const, order };
+    return { skip: false as const, order, expiredCount };
   });
+
+  if (preCheck.expiredCount > 0) {
+    incrementMetric('offers_expired', preCheck.expiredCount);
+  }
 
   if (preCheck.skip || !preCheck.order) {
     return { matched: false };
@@ -414,6 +421,10 @@ export async function dispatchOrder(
   }
 
   if (matchedOffer) {
+    incrementMetric('offers_created');
+    if (matchedOffer.isBatched) {
+      incrementMetric('batches_created');
+    }
     await enqueueOfferTimeout(matchedOffer.offerId, env.OFFER_TTL_SEC * 1000);
     await publishOrderEvent(orderId, {
       type: 'OFFER_CREATED',
@@ -490,6 +501,7 @@ export async function expireOffer(
   });
 
   if (txResult.expired && txResult.orderId) {
+    incrementMetric('offers_expired');
     // attempt=0 excludes the newly expired rider on the immediate next dispatch pass.
     await enqueueDispatchOrder(txResult.orderId, { attempt: 0 });
   }
@@ -629,6 +641,7 @@ export async function acceptOffer(riderId: string, offerId: string): Promise<Ord
     return { order: mapOrder(updatedOrder), activeOrders };
   });
 
+  incrementMetric('offers_accepted');
   await redis.sadd(riderOrdersKey(riderId), txResult.order.id);
   await redis.hset(riderMetaKey(riderId), 'active_orders', String(txResult.activeOrders));
   await publishOrderEvent(txResult.order.id, {
@@ -693,6 +706,7 @@ export async function rejectOffer(
     );
   });
 
+  incrementMetric('offers_rejected');
   await enqueueDispatchOrder(found.order_id, { attempt: 0 });
   return {
     ok: true,

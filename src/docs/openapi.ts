@@ -15,7 +15,7 @@ export const openApiSpec = {
       '- **SSE Tracking:** `GET /api/orders/:id/track` emits `event: snapshot` immediately, forwards updates as `event: update`, and sends `: heartbeat` every 15s.',
       '- **Surge Pricing:** Cell `Math.round(lat*100)/100`; demand = unassigned `READY` orders within `+-0.015 deg`, supply = online fresh riders within 3km with `active_orders < capacity`. Ratios: `<=1 -> 1.00`, `<=2 -> 1.25`, `<=3 -> 1.50`, `>3 -> 2.00`.',
       '- **Batching:** Eligible when `active_orders === 1 && capacity >= 2 && pending_offers === 0` and optimal precedence route max detour `<= BATCH_MAX_DETOUR_METERS` (default `1500m`).',
-      '- **Rate Limits (per 60s, Redis sliding window ZSET `rl:<bucket>:<actorId>`):** `location`: 120/rider, `orders`: 600/user, `support`: 30/user, `default_auth`: 120/user. Excludes `/health`, `/docs`, `/docs/openapi.json`, `/api/eval/*`, `/api/payments/webhook`. Exceeded returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.',
+      '- **Rate Limits (per 60s, Redis sliding window ZSET `rl:<bucket>:<actorId>`):** `location`: 120/rider, `offers_poll`: 600/rider (`GET /api/riders/:id/offers`), `orders`: 600/user, `support`: 30/user, `default_auth`: 120/user. Excludes `/health`, `/api/metrics`, `/docs`, `/docs/openapi.json`, `/api/eval/*`, `/api/payments/webhook`. Exceeded returns `429 RATE_LIMIT_EXCEEDED` with `Retry-After`.',
     ].join('\n'),
   },
   servers: [{ url: 'http://localhost:3000', description: 'Local development server' }],
@@ -97,8 +97,41 @@ export const openApiSpec = {
     '/api/metrics': {
       get: {
         summary: 'Live operational counters',
-        description: 'Public read-only Redis-backed counters plus live sse_clients_active.',
-        responses: { '200': { description: 'Metrics JSON object' } },
+        description: 'Public read-only JSON counters backed by Redis hash metrics:counters (plus live sse_clients_active from the tracking broker Map). Excluded from rate limiting.',
+        responses: {
+          '200': {
+            description: 'Metrics JSON object',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: [
+                    'offers_created',
+                    'offers_accepted',
+                    'offers_expired',
+                    'offers_rejected',
+                    'batches_created',
+                    'webhooks_rejected',
+                    'webhooks_deduped',
+                    'location_pings',
+                    'sse_clients_active',
+                  ],
+                  properties: {
+                    offers_created: { type: 'integer' },
+                    offers_accepted: { type: 'integer' },
+                    offers_expired: { type: 'integer' },
+                    offers_rejected: { type: 'integer' },
+                    batches_created: { type: 'integer' },
+                    webhooks_rejected: { type: 'integer' },
+                    webhooks_deduped: { type: 'integer' },
+                    location_pings: { type: 'integer' },
+                    sse_clients_active: { type: 'integer' },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     },
     '/docs/openapi.json': {

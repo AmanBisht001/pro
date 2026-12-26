@@ -4,7 +4,7 @@ import { logger } from '../config/logger';
 
 export const pool = new Pool({
   connectionString: env.DATABASE_URL,
-  max: 20,
+  max: 25,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
   options: '-c statement_timeout=5000',

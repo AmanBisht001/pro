@@ -78,7 +78,7 @@ export function startDispatchWorkers(handlers: {
       },
       {
         connection: dispatchWorkerConn,
-        concurrency: 15,
+        concurrency: 10,
       }
     );
     dispatchWorker.on('failed', (job, err) => {
@@ -95,7 +95,7 @@ export function startDispatchWorkers(handlers: {
       },
       {
         connection: timeoutWorkerConn,
-        concurrency: 15,
+        concurrency: 6,
       }
     );
     timeoutWorker.on('failed', (job, err) => {

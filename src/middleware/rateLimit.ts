@@ -4,11 +4,12 @@ import { redis } from '../redis/client';
 import { rateLimitKey } from '../redis/keys';
 import { AppError } from './errorHandler';
 
-export type RateLimitBucket = 'location' | 'orders' | 'support' | 'default_auth';
+export type RateLimitBucket = 'location' | 'orders' | 'offers_poll' | 'support' | 'default_auth';
 
 export const RATE_LIMITS: Record<RateLimitBucket, { limit: number; windowSec: number }> = {
   location: { limit: 120, windowSec: 60 },
   orders: { limit: 600, windowSec: 60 },
+  offers_poll: { limit: 600, windowSec: 60 },
   support: { limit: 30, windowSec: 60 },
   default_auth: { limit: 120, windowSec: 60 },
 };
@@ -87,6 +88,9 @@ export function resolveRateLimitBucket(req: Request): RateLimitBucket | null {
 
   if (req.method === 'POST' && /^\/api\/riders\/[^/]+\/location$/.test(fullPath)) {
     return 'location';
+  }
+  if (req.method === 'GET' && /^\/api\/riders\/[^/]+\/offers$/.test(fullPath)) {
+    return 'offers_poll';
   }
   if (fullPath === '/api/orders' || fullPath.startsWith('/api/orders/')) {
     return 'orders';

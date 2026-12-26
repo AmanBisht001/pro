@@ -10,8 +10,10 @@ import { locationsRouter } from './modules/locations/routes';
 import { ordersRouter } from './modules/orders/routes';
 import { paymentWebhookHandler } from './modules/payments/routes';
 import { supportRouter } from './modules/support/routes';
+import { trackingBroker } from './modules/tracking/broker';
 import { trackingRouter } from './modules/tracking/routes';
 import { redis } from './redis/client';
+import { getMetricsCounters } from './redis/metrics';
 
 export function createApp(): Express {
   const app = express();
@@ -55,6 +57,14 @@ export function createApp(): Express {
       status: healthy ? 'ok' : 'degraded',
       postgres: postgresStatus,
       redis: redisStatus,
+    });
+  });
+
+  app.get('/api/metrics', async (_req: Request, res: Response) => {
+    const counters = await getMetricsCounters();
+    res.status(200).json({
+      ...counters,
+      sse_clients_active: trackingBroker.getActiveClientCount(),
     });
   });
 

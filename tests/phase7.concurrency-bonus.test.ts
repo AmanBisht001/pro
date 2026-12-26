@@ -289,4 +289,81 @@ describe('Phase 7: concurrency races, rate limiting, and surge', () => {
     expect(surged.supply).toBe(1);
     expect(surged.multiplier).toBe(2.0);
   });
+
+  it('serves GET /api/metrics with real Redis counter increments and no rate limit', async () => {
+    const actors = await seedActors({ riders: 1, restaurants: 1, customers: 1, rider_capacity: 2 });
+    const rider = actors.riders[0];
+    const customer = actors.customers[0];
+    const restaurant = actors.restaurants[0];
+
+    const requiredKeys = [
+      'offers_created',
+      'offers_accepted',
+      'offers_expired',
+      'offers_rejected',
+      'batches_created',
+      'webhooks_rejected',
+      'webhooks_deduped',
+      'location_pings',
+      'sse_clients_active',
+    ];
+
+    const beforeRes = await apiRequest<Record<string, number>>(srv.baseUrl, '/api/metrics');
+    expect(beforeRes.status).toBe(200);
+    for (const key of requiredKeys) {
+      expect(typeof beforeRes.body[key]).toBe('number');
+    }
+
+    // Trigger location_pings and offers_accepted increments.
+    const pingRes = await apiRequest(srv.baseUrl, `/api/riders/${rider.id}/location`, {
+      method: 'POST',
+      token: rider.token,
+      body: { lat: 12.9718, lng: 77.5946 },
+    });
+    expect(pingRes.status).toBe(200);
+
+    const orderId = await insertReadyOrder(customer.token, restaurant.id, 'metrics-order-1');
+    const offerInsert = await pool.query<{ id: string }>(
+      `INSERT INTO dispatch_offers (order_id, rider_id, status, expires_at)
+       VALUES ($1, $2, 'PENDING', NOW() + interval '30 seconds')
+       RETURNING id`,
+      [orderId, rider.id]
+    );
+    const acceptRes = await apiRequest(
+      srv.baseUrl,
+      `/api/riders/${rider.id}/offers/${offerInsert.rows[0].id}/accept`,
+      { method: 'POST', token: rider.token }
+    );
+    expect(acceptRes.status).toBe(200);
+
+    // Allow fire-and-forget HINCRBY calls to settle.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const afterRes = await apiRequest<Record<string, number>>(srv.baseUrl, '/api/metrics');
+    expect(afterRes.status).toBe(200);
+    expect(afterRes.body.location_pings).toBeGreaterThanOrEqual(beforeRes.body.location_pings + 1);
+    expect(afterRes.body.offers_accepted).toBeGreaterThanOrEqual(beforeRes.body.offers_accepted + 1);
+
+    // Verify /api/metrics is never rate-limited.
+    const burst = await Promise.all(
+      Array.from({ length: 40 }, () => apiRequest(srv.baseUrl, '/api/metrics'))
+    );
+    expect(burst.every((r) => r.status === 200)).toBe(true);
+  });
+
+  it('gives GET /api/riders/:id/offers its own offers_poll (600/60s) rate-limit bucket', async () => {
+    const actors = await seedActors({ riders: 1, restaurants: 0, customers: 0, rider_capacity: 2 });
+    const rider = actors.riders[0];
+
+    // Exceeding default_auth (120/60s) must NOT throttle GET /api/riders/:id/offers.
+    const pollResponses = [];
+    for (let i = 0; i < 130; i++) {
+      pollResponses.push(
+        await apiRequest(srv.baseUrl, `/api/riders/${rider.id}/offers`, {
+          token: rider.token,
+        })
+      );
+    }
+    expect(pollResponses.every((r) => r.status === 200)).toBe(true);
+  });
 });

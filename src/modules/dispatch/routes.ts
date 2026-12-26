@@ -28,7 +28,7 @@ export const dispatchRouter = Router();
 dispatchRouter.get(
   '/:id/offers',
   requireAuth,
-  rateLimit('default_auth'),
+  rateLimit('offers_poll'),
   validateParams(riderIdParamsSchema),
   async (req: Request, res: Response) => {
     const { id: riderId } = res.locals.validatedParams as { id: string };

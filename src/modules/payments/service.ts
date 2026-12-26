@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { withTransaction } from '../../db/pool';
 import { AppError } from '../../middleware/errorHandler';
+import { incrementMetric } from '../../redis/metrics';
 import type { OrderRow } from '../orders/mapper';
 import { publishOrderEvent } from '../orders/service';
 import type { PaymentWebhookPayload } from './schemas';
@@ -29,6 +30,7 @@ export async function processPaymentWebhook(
       [payload.id]
     );
     if (duplicateCheck.rows.length > 0) {
+      incrementMetric('webhooks_deduped');
       return {
         response: { received: true, duplicate: true } as PaymentWebhookResponse,
         publishEvent: null as Record<string, unknown> | null,
@@ -41,6 +43,7 @@ export async function processPaymentWebhook(
 
     // Compare BIGINT amounts safely using BigInt (pg returns BIGINT as string).
     if (payload.data.amount !== BigInt(order.total)) {
+      incrementMetric('webhooks_rejected');
       throw new AppError(
         422,
         'AMOUNT_MISMATCH',

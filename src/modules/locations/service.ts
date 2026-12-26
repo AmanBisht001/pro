@@ -8,6 +8,7 @@ import {
   riderMetaKey,
   riderOrdersKey,
 } from '../../redis/keys';
+import { incrementMetric } from '../../redis/metrics';
 import type { OrderStatus } from '../orders/mapper';
 import { wakeWaitingOrders } from '../orders/service';
 import { computeOrderEtaSeconds, haversineMeters } from '../tracking/eta';
@@ -126,6 +127,8 @@ export async function updateRiderLocation(
       }
     }
   }
+
+  incrementMetric('location_pings');
 
   if (transitioningOnline) {
     await wakeWaitingOrders(riderId);
