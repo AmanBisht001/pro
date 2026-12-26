@@ -343,14 +343,16 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
       body: { lat: baseLat + 0.002, lng: baseLng },
     });
 
-    // Existing order for farDetourRider goes far East (~3.3km).
+    // Existing order for farDetourRider goes South (~2.8km), opposite the new North order
+    // (detour ~2446m > 1500m threshold).
     const orderFar = await createReadyOrder(
       customer.token,
       restaurant.id,
       restaurant.token,
       'batch-existing-far',
-      { lat: baseLat, lng: baseLng + 0.03 }
+      { lat: baseLat - 0.025, lng: baseLng }
     );
+    await pool.query('DELETE FROM outbox_events WHERE aggregate_id = $1', [orderFar]);
     await pool.query(
       "UPDATE orders SET status = 'PICKED_UP', picked_up_at = NOW(), assigned_rider_id = $1 WHERE id = $2",
       [farDetourRider.id, orderFar]
@@ -358,7 +360,8 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
     await pool.query('UPDATE riders SET active_orders = 1 WHERE id = $1', [farDetourRider.id]);
     await redis.hset(riderMetaKey(farDetourRider.id), 'active_orders', '1');
 
-    // Existing order for closeBatchRider goes North (~1km) along the new order's path.
+    // Existing order for closeBatchRider goes North (~1km) along the new order's path
+    // (detour ~445m <= 1500m threshold).
     const orderClose = await createReadyOrder(
       customer.token,
       restaurant.id,
@@ -366,6 +369,7 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
       'batch-existing-close',
       { lat: baseLat + 0.01, lng: baseLng }
     );
+    await pool.query('DELETE FROM outbox_events WHERE aggregate_id = $1', [orderClose]);
     await pool.query(
       "UPDATE orders SET status = 'PICKED_UP', picked_up_at = NOW(), assigned_rider_id = $1 WHERE id = $2",
       [closeBatchRider.id, orderClose]
@@ -374,6 +378,7 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
     await redis.hset(riderMetaKey(closeBatchRider.id), 'active_orders', '1');
 
     // New order goes North (~1.1km), matching closeBatchRider's route.
+    // Delete outbox row so the direct dispatchOrder call below is not raced by the poller.
     const newOrderId = await createReadyOrder(
       customer.token,
       restaurant.id,
@@ -381,6 +386,8 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
       'batch-new-north',
       { lat: baseLat + 0.011, lng: baseLng }
     );
+    await pool.query('DELETE FROM outbox_events WHERE aggregate_id = $1', [newOrderId]);
+    await pool.query("DELETE FROM dispatch_offers WHERE order_id = $1", [newOrderId]);
 
     const dispatched = await dispatchOrder(newOrderId, 0);
     expect(dispatched.matched).toBe(true);
