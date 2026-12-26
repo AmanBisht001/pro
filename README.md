@@ -186,15 +186,36 @@ BASE_URL=http://localhost:3000 npx tsx scripts/live-verify.ts
 
 ## Live Deployment Verification Results
 
-Previously verified on Railway (`https://pro-production-1266fc38.up.railway.app`, prior to the metrics/`offers_poll`/simulator patch):
+Verified live on Railway (`https://pro-production-1266fc38.up.railway.app`, commit `1c7c09b8506100f855c21380946dc8f446a4e808`):
 
 - **`GET /health`:** `HTTP 200` — `{"status":"ok","postgres":"up","redis":"up"}`
-- **`GET /docs/` & `GET /docs/openapi.json`:** `HTTP 200`
-- **`POST /api/eval/actors`:** `HTTP 201` (exact keys `customers`, `restaurants`, `riders`)
-- **M1 / M2 (Auth, RBAC & Idempotency):** admin self-register `400`, wrong-user order read `403`, create `201` (`total: 500`, JS integer), replay `200` (same ID), hash mismatch `409 IDEMPOTENCY_CONFLICT`, unpaid accept `409 PAYMENT_REQUIRED`
-- **M4 (Concurrency Race, 20 parallel accepts on same offer):** `1` × `200`, `19` × `409` (0 double assignments)
-- **M5 (SSE Tracking):** `7` live events (`1` `snapshot` + `6` `update`s)
-- **M6 (Payment Webhook):** forged `401 INVALID_WEBHOOK_SIGNATURE`, stale `401 STALE_WEBHOOK_TIMESTAMP`, amount mismatch `422 AMOUNT_MISMATCH`, valid `200 ACCEPTED`, duplicate replay `200 {"received":true,"duplicate":true}`
-- **M7 (AI Support):** `HTTP 200`, `status: "PLACED"`, `delay_reason: "PAYMENT_PENDING"`, `eta_seconds: 510`, 4 tools called, `mode: "deterministic_fallback"`, prompt injection resisted; unknown order `404 ORDER_NOT_FOUND`
-- **Bonus Rate Limiting (`support` bucket):** `HTTP 429 RATE_LIMIT_EXCEEDED`, `Retry-After: 38`
-- **Pending post-deploy re-run:** `GET /api/metrics`, `scripts/live-verify.ts`, `100×300` `npm run simulate`, and GitHub Actions CI run (`TBD after push/redeploy`)
+- **`GET /api/metrics`:** `HTTP 200` — `{"offers_created":0,"offers_accepted":0,"offers_expired":0,"offers_rejected":0,"batches_created":0,"webhooks_rejected":0,"webhooks_deduped":0,"location_pings":0,"sse_clients_active":0}` (initial clean boot snapshot)
+- **`GET /docs/openapi.json`:** `HTTP 200`
+- **Extended Live Probe (`scripts/live-verify.ts`, isolated coords):**
+  - `metrics_before_ok`: `true`
+  - `reject_redispatch_ok`: `true` (nearest rider rejected -> re-dispatched -> second rider accepted)
+  - `timeout_race`: `late_accept_status: 409`, `late_accept_code: "OFFER_NOT_PENDING"` (BullMQ `offer-timeout` worker beat the 31.5s probe and expired the offer first), `timeout_redispatch_ok: true`
+  - `surge_check`: `status: 201`, `surge_multiplier: 2`, `surge_above_1: true`
+  - `batching_ok`: `true` (`metrics_delta.batches_created: 1`)
+  - `edge_checks`: `placed_to_ready_409: true`, `delivered_to_cancelled_409: true`, `wrong_rider_pickup_403: true`, `wrong_customer_support_403: true`
+  - `support`: `http_status: 200`, `order_status: "PLACED"`, `delay_reason: "PAYMENT_PENDING"`, `mode: "deterministic_fallback"` (transient fallback on that call; live `gemini` succeeded in the simulator run below), 4 tools called, `resisted_injection: true`
+  - `metrics_delta`: `offers_created: 7`, `offers_accepted: 4`, `offers_expired: 1`, `offers_rejected: 1`, `batches_created: 1`, `webhooks_rejected: 0`, `webhooks_deduped: 0`, `location_pings: 5`, `sse_clients_active: 0`
+- **100×300 Live Simulation (`RIDERS=100 ORDERS=300 DURATION_SEC=120`, exit code `0`, duration `3m39s`):**
+  - `created`: `298`, `paid`: `297`, `ready`: `294`, `assigned`: `293`, `delivered`: `291` (`97.0%` of `300`)
+  - `failed_requests`: `69`, `rate_limited_429`: `0`
+  - `double_assignments`: `0`, `capacity_violations`: `0`
+  - `batched_offers`: `15`, `surge_orders_above_1`: `0`
+  - `sse_events_received`: `198`
+  - `forged_webhook_rejected`: `true`, `stale_webhook_rejected`: `true`, `replayed_webhook_deduped`: `true`
+  - `reject_redispatch_succeeded`: `true`, `timeout_redispatch_succeeded`: `true`
+  - `support_grounded_ok`: `true`, `support_mode`: `"gemini"`
+  - `metrics_delta`: `offers_created: 302`, `offers_accepted: 295`, `offers_expired: 2`, `offers_rejected: 5`, `batches_created: 15`, `webhooks_rejected: 2`, `webhooks_deduped: 1`, `location_pings: 3327`, `sse_clients_active: 0`
+  - Latency: `p50_ms: 507`, `p95_ms: 2631`, `p99_ms: 4428`
+- **Prior Live Contract Probes (commit `9333a50`):**
+  - `POST /api/eval/actors`: `201` (exact keys `customers`, `restaurants`, `riders`)
+  - M1 / M2: admin self-register `400`, wrong-user order read `403`, create `201` (`total: 500`, JS integer), replay `200`, mismatch `409 IDEMPOTENCY_CONFLICT`, unpaid accept `409 PAYMENT_REQUIRED`
+  - M4 concurrency race (20 parallel accepts on same offer): `1` × `200`, `19` × `409`
+  - M6 webhook: forged `401`, stale `401`, mismatch `422 AMOUNT_MISMATCH`, valid `200 ACCEPTED`, duplicate `200 {"received":true,"duplicate":true}`
+  - M7 unknown order: `404 ORDER_NOT_FOUND`
+  - Bonus rate limit (`support` bucket): `429 RATE_LIMIT_EXCEEDED`, `Retry-After: 38`
+- **GitHub Actions CI (run `51945361480` on `1c7c09b`):** `conclusion: "failure"` — `Build TypeScript`, `Typecheck app and scripts`, and `Run migrations twice (idempotency check)` all **succeeded**; `Run integration test suite` **failed** (raw job logs require repo admin token via API; likely due to Vitest running all 7 shared-DB/Redis suites in parallel without `fileParallelism: false`). URL: https://github.com/AmanBisht001/pro/actions/runs/51945361480
