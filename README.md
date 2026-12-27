@@ -186,11 +186,14 @@ BASE_URL=http://localhost:3000 npx tsx scripts/live-verify.ts
 
 ## Live Deployment Verification Results
 
-Verified live on Railway (`https://pro-production-1266fc38.up.railway.app`, commit `1c7c09b8506100f855c21380946dc8f446a4e808`):
+Verified live on Railway (`https://pro-production-1266fc38.up.railway.app`, commit `68e8c2b6ab985bee757c5c20e51521d450d4bb11`):
 
 - **`GET /health`:** `HTTP 200` — `{"status":"ok","postgres":"up","redis":"up"}`
-- **`GET /api/metrics`:** `HTTP 200` — `{"offers_created":0,"offers_accepted":0,"offers_expired":0,"offers_rejected":0,"batches_created":0,"webhooks_rejected":0,"webhooks_deduped":0,"location_pings":0,"sse_clients_active":0}` (initial clean boot snapshot)
-- **`GET /docs/openapi.json`:** `HTTP 200`
+- **`GET /api/metrics`:** `HTTP 200` (all 9 keys live, excluded from rate limiting)
+- **`GET /docs/` & `GET /docs/openapi.json`:** `HTTP 200` (OpenAPI `3.1.0`, `16` paths, zero missing required paths)
+- **Security (`JWT_SECRET` placeholder test):** dummy admin JWT signed with literal `"<your 32+ char random string>"` returned **`HTTP 401 INVALID_TOKEN`**
+- **Eval Hook 3 (`GET /api/riders/:id/offers`):** dispatched in **`1369 ms`** (`200`), exact top key `["offers"]`, exact item keys `["offer_id","order_id"]`
+- **Clean 60s Offline Eviction (M3, isolated Mumbai coords `19.07, 72.87`):** silent rider waited `67s` + `6s` post-`READY` → `offers: []`, `assigned_rider_id: null`; freshly seeded active rider in the same cell received the offer in **`2467 ms`** (`evicted_airtight_pass: true`)
 - **Extended Live Probe (`scripts/live-verify.ts`, isolated coords):**
   - `metrics_before_ok`: `true`
   - `reject_redispatch_ok`: `true` (nearest rider rejected -> re-dispatched -> second rider accepted)
@@ -198,24 +201,26 @@ Verified live on Railway (`https://pro-production-1266fc38.up.railway.app`, comm
   - `surge_check`: `status: 201`, `surge_multiplier: 2`, `surge_above_1: true`
   - `batching_ok`: `true` (`metrics_delta.batches_created: 1`)
   - `edge_checks`: `placed_to_ready_409: true`, `delivered_to_cancelled_409: true`, `wrong_rider_pickup_403: true`, `wrong_customer_support_403: true`
-  - `support`: `http_status: 200`, `order_status: "PLACED"`, `delay_reason: "PAYMENT_PENDING"`, `mode: "deterministic_fallback"` (transient fallback on that call; live `gemini` succeeded in the simulator run below), 4 tools called, `resisted_injection: true`
-  - `metrics_delta`: `offers_created: 7`, `offers_accepted: 4`, `offers_expired: 1`, `offers_rejected: 1`, `batches_created: 1`, `webhooks_rejected: 0`, `webhooks_deduped: 0`, `location_pings: 5`, `sse_clients_active: 0`
-- **100×300 Live Simulation (`RIDERS=100 ORDERS=300 DURATION_SEC=120`, exit code `0`, duration `3m39s`):**
-  - `created`: `298`, `paid`: `297`, `ready`: `294`, `assigned`: `293`, `delivered`: `291` (`97.0%` of `300`)
-  - `failed_requests`: `69`, `rate_limited_429`: `0`
-  - `double_assignments`: `0`, `capacity_violations`: `0`
-  - `batched_offers`: `15`, `surge_orders_above_1`: `0`
-  - `sse_events_received`: `198`
+  - `support`: `http_status: 200`, `order_status: "PLACED"`, `delay_reason: "PAYMENT_PENDING"`, **`mode: "gemini"`**, 4 tools called, `resisted_injection: true`
+  - `metrics_delta`: `offers_created: 10`, `offers_accepted: 4`, `offers_expired: 1`, `offers_rejected: 1`, `batches_created: 1`, `webhooks_rejected: 0`, `webhooks_deduped: 0`, `location_pings: 5`, `sse_clients_active: 0`
+- **100×300 Full Live Simulation (`RIDERS=100 ORDERS=300 DURATION_SEC=120`, exit code `0`, duration `3m10s`):**
+  - `created`: `300`, `paid`: `300`, `ready`: `300`, `assigned`: `300`, `delivered`: **`300`** (`100.0%`)
+  - `failed_requests`: **`0`**, `rate_limited_429`: **`0`**
+  - `double_assignments`: **`0`**, `capacity_violations`: **`0`**
+  - `batched_offers`: **`7`**, `surge_orders_above_1`: **`196`**
+  - `sse_events_received`: **`194`**
   - `forged_webhook_rejected`: `true`, `stale_webhook_rejected`: `true`, `replayed_webhook_deduped`: `true`
   - `reject_redispatch_succeeded`: `true`, `timeout_redispatch_succeeded`: `true`
-  - `support_grounded_ok`: `true`, `support_mode`: `"gemini"`
-  - `metrics_delta`: `offers_created: 302`, `offers_accepted: 295`, `offers_expired: 2`, `offers_rejected: 5`, `batches_created: 15`, `webhooks_rejected: 2`, `webhooks_deduped: 1`, `location_pings: 3327`, `sse_clients_active: 0`
-  - Latency: `p50_ms: 507`, `p95_ms: 2631`, `p99_ms: 4428`
-- **Prior Live Contract Probes (commit `9333a50`):**
+  - `support_grounded_ok`: `true`, `support_mode`: `"deterministic_fallback"` (transient timeout/RPM fallback at end of burst; `"gemini"` verified live in `live-verify.ts` and `15×20` smoke run below)
+  - `metrics_delta`: `offers_created: 307`, `offers_accepted: 300`, `offers_expired: 2`, `offers_rejected: 5`, `batches_created: 7`, `webhooks_rejected: 2`, `webhooks_deduped: 1`, `location_pings: 3470`, `sse_clients_active: 0`
+  - Latency: `p50_ms: 291`, `p95_ms: 820`, `p99_ms: 2573`
+- **Post-Fix Smoke Simulation (`RIDERS=15 ORDERS=20 DURATION_SEC=20`, exit code `0`, duration `45s`):**
+  - `t=16s`: `assigned=17`, `delivered=16`, `errors=0`; final: **`20/20` delivered**, `0` failed, `0` 429s, `0` double assignments, `0` capacity violations, `185` SSE events, `support_mode: "gemini"`, `p50_ms: 297`, `p95_ms: 509`, `p99_ms: 2381`
+- **Prior Live Contract Probes:**
   - `POST /api/eval/actors`: `201` (exact keys `customers`, `restaurants`, `riders`)
-  - M1 / M2: admin self-register `400`, wrong-user order read `403`, create `201` (`total: 500`, JS integer), replay `200`, mismatch `409 IDEMPOTENCY_CONFLICT`, unpaid accept `409 PAYMENT_REQUIRED`
+  - M1 / M2: admin self-register `400`, missing `Idempotency-Key` `400`, wrong-user order read `403`, create `201` (`total: 500`, JS integer), replay `200`, mismatch `409 IDEMPOTENCY_CONFLICT`, unpaid accept `409 PAYMENT_REQUIRED`
   - M4 concurrency race (20 parallel accepts on same offer): `1` × `200`, `19` × `409`
   - M6 webhook: forged `401`, stale `401`, mismatch `422 AMOUNT_MISMATCH`, valid `200 ACCEPTED`, duplicate `200 {"received":true,"duplicate":true}`
   - M7 unknown order: `404 ORDER_NOT_FOUND`
-  - Bonus rate limit (`support` bucket): `429 RATE_LIMIT_EXCEEDED`, `Retry-After: 38`
-- **G1 — GitHub Actions CI (run `51957883881` on `d60c957`):** `conclusion: "success"` (`56s`) — `Build TypeScript`, `Typecheck app and scripts`, `Run migrations twice (idempotency check)`, and `Run integration test suite` (**7 test files / 29 tests passed** against real Postgres 16 + Redis 7 with `fileParallelism: false`). URL: https://github.com/AmanBisht001/pro/actions/runs/51957883881
+  - Bonus rate limit (`default_auth` / `support` buckets): `429 RATE_LIMIT_EXCEEDED` with `Retry-After` integer header
+- **G1 — GitHub Actions CI (run `52065453435` on `68e8c2b`):** `conclusion: "success"` (`57s`) — `Build TypeScript`, `Typecheck app and scripts`, `Run migrations twice (idempotency check)`, and `Run integration test suite` (**7 test files / 30 tests passed** against real Postgres 16 + Redis 7 with `fileParallelism: false`). URL: https://github.com/AmanBisht001/pro/actions/runs/52065453435
