@@ -57,12 +57,13 @@ export async function pollOutboxOnce(limit = 50): Promise<number> {
 }
 
 export async function reconcileWaitingOrders(limit = 20): Promise<number> {
-  const result = await pool.query<{ id: string }>(
-    `SELECT o.id
+  const result = await pool.query<{ id: string; ready_at: Date | string }>(
+    `SELECT o.id, o.ready_at
      FROM orders o
      WHERE o.status = 'READY'
        AND o.assigned_rider_id IS NULL
        AND o.ready_at < NOW() - interval '10 seconds'
+       AND o.ready_at > NOW() - interval '15 minutes'
        AND NOT EXISTS (
          SELECT 1
          FROM dispatch_offers d
@@ -76,11 +77,13 @@ export async function reconcileWaitingOrders(limit = 20): Promise<number> {
   );
 
   const nowMs = Date.now();
-  for (let i = 0; i < result.rows.length; i++) {
-    const orderId = result.rows[i].id;
-    await enqueueDispatchOrder(orderId, {
-      attempt: 0,
-      jobId: `dispatch-reconcile-${orderId}-${nowMs}-${i}`,
+  const minuteBucket = Math.floor(nowMs / 60000);
+  for (const row of result.rows) {
+    const readyAtMs = new Date(row.ready_at).getTime();
+    const attempt = Math.max(0, Math.floor((nowMs - readyAtMs) / 20000));
+    await enqueueDispatchOrder(row.id, {
+      attempt,
+      jobId: `dispatch-reconcile-${row.id}-${minuteBucket}`,
     });
   }
 

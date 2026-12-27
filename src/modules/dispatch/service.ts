@@ -12,6 +12,8 @@ import { enqueueDispatchOrder, enqueueOfferTimeout } from './queue';
 import { computeSurgeMultiplier } from './surge';
 
 const SEARCH_RADII_KM = [3, 6, 12, 25];
+export const MAX_DISPATCH_RETRIES = 12;
+export const MAX_DISPATCH_RETRY_AGE_MS = 15 * 60 * 1000;
 
 interface CandidateRider {
   riderId: string;
@@ -442,13 +444,23 @@ export async function dispatchOrder(
     };
   }
 
-  // No rider matched; schedule exponential backoff retry with unique hyphenated jobId.
+  // No rider matched; bound retries by MAX_DISPATCH_RETRIES and order READY age (15 min).
+  const readyAtMs = orderSnapshot.ready_at ? new Date(orderSnapshot.ready_at).getTime() : Date.now();
+  const readyAgeMs = Date.now() - readyAtMs;
+  if (attempt >= MAX_DISPATCH_RETRIES || readyAgeMs > MAX_DISPATCH_RETRY_AGE_MS) {
+    logger.warn(
+      { orderId, attempt, readyAgeMs },
+      'Stopping dispatch retries: max attempts or max READY age exceeded'
+    );
+    return { matched: false };
+  }
+
   const delayMs = Math.min(20000, 3000 * Math.pow(2, attempt));
   const nextAttempt = attempt + 1;
   await enqueueDispatchOrder(orderId, {
     attempt: nextAttempt,
     delayMs,
-    jobId: `dispatch-retry-${orderId}-${nextAttempt}-${Date.now()}`,
+    jobId: `dispatch-retry-${orderId}-${nextAttempt}`,
   });
   return { matched: false };
 }

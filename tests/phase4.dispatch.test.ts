@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { env } from '../src/config/env';
 import { pool } from '../src/db/pool';
 import { evaluateBatchDetour } from '../src/modules/dispatch/batching';
-import { startOutboxPoller, stopOutboxPoller } from '../src/modules/dispatch/outboxPoller';
+import { startOutboxPoller, stopOutboxPoller, reconcileWaitingOrders } from '../src/modules/dispatch/outboxPoller';
 import {
   closeDispatchQueues,
   dispatchOrderQueue,
@@ -13,6 +13,7 @@ import {
 import {
   dispatchOrder,
   expireOffer,
+  MAX_DISPATCH_RETRIES,
   triggerWaitingOrdersDispatch,
 } from '../src/modules/dispatch/service';
 import { setWakeWaitingOrdersHook } from '../src/modules/orders/service';
@@ -401,5 +402,57 @@ describe('Phase 4: outbox-bullmq async dispatch, batching, and atomic offers', (
     expect(offerRow.rows[0].is_batched).toBe(true);
     expect(offerRow.rows[0].detour_meters).not.toBeNull();
     expect(Number(offerRow.rows[0].detour_meters)).toBeLessThanOrEqual(1500);
+  });
+
+  it('stops re-enqueueing retries at MAX_DISPATCH_RETRIES or stale ready_at and age-gates reconcileWaitingOrders', async () => {
+    const actors = await seedActors(0);
+    const restaurant = actors.restaurants[0];
+    const customer = actors.customers[0];
+
+    // Create orders directly as READY (no outbox row) so background outboxPoller cannot race this test.
+    const makeDirectReadyOrder = async (key: string): Promise<string> => {
+      const res = await apiRequest<OrderPayload>(srv.baseUrl, '/api/orders', {
+        method: 'POST',
+        token: customer.token,
+        headers: { 'Idempotency-Key': key },
+        body: { restaurant_id: restaurant.id, total: 500 },
+      });
+      expect(res.status).toBe(201);
+      await pool.query(
+        "UPDATE orders SET payment_status = 'PAID', paid_at = NOW(), status = 'READY', ready_at = NOW() WHERE id = $1",
+        [res.body.id]
+      );
+      return res.body.id;
+    };
+
+    // 1. Order with no nearby riders and attempt >= MAX_DISPATCH_RETRIES does not enqueue retry.
+    const orderCapId = await makeDirectReadyOrder('retry-cap-order');
+    await dispatchOrderQueue.drain(true);
+
+    const capResult = await dispatchOrder(orderCapId, MAX_DISPATCH_RETRIES);
+    expect(capResult.matched).toBe(false);
+    expect(await dispatchOrderQueue.getDelayedCount()).toBe(0);
+    expect(await dispatchOrderQueue.getWaitingCount()).toBe(0);
+
+    // 2. Order READY > 15 minutes ago does not enqueue retry even with attempt=0.
+    const orderStaleId = await makeDirectReadyOrder('retry-stale-order');
+    await pool.query(
+      "UPDATE orders SET ready_at = NOW() - interval '16 minutes' WHERE id = $1",
+      [orderStaleId]
+    );
+    await dispatchOrderQueue.drain(true);
+
+    const staleResult = await dispatchOrder(orderStaleId, 0);
+    expect(staleResult.matched).toBe(false);
+    expect(await dispatchOrderQueue.getDelayedCount()).toBe(0);
+    expect(await dispatchOrderQueue.getWaitingCount()).toBe(0);
+
+    // 3. reconcileWaitingOrders skips stale (>15 min) orders and picks up only recent (>10s, <15 min).
+    await pool.query(
+      "UPDATE orders SET ready_at = NOW() - interval '30 seconds' WHERE id = $1",
+      [orderCapId]
+    );
+    const reconciled = await reconcileWaitingOrders(20);
+    expect(reconciled).toBe(1);
   });
 });
