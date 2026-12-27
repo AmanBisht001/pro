@@ -184,6 +184,29 @@ BASE_URL=http://localhost:3000 ORDERS=10 RIDERS=10 DURATION_SEC=20 npm run simul
 BASE_URL=http://localhost:3000 npx tsx scripts/live-verify.ts
 ```
 
+## Test Logins & Seeding
+
+No static admin/user passwords are hardcoded in the repository. Create test accounts on the fly via either method:
+
+1. **Evaluation hook (recommended for automated tests & quick smoke checks):**
+   `POST /api/eval/actors` (enabled via `ENABLE_EVAL_HOOKS=true`) seeds fresh `riders`, `restaurants`, and `customers` with unique emails (`eval-<role>-<uuid>@tomato.local`), places riders `ONLINE` in Postgres + Redis GEO, and returns ready-to-use JWTs:
+   ```bash
+   curl -s -X POST https://pro-production-1266fc38.up.railway.app/api/eval/actors \
+     -H "Content-Type: application/json" \
+     -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":28.6139,"lng":77.2090},"rider_capacity":2}'
+   ```
+2. **Standard auth endpoints (`POST /api/auth/register` & `POST /api/auth/login`):**
+   Register any `customer`, `restaurant`, or `rider` account with your own email/password (`min 6` chars); `admin` self-registration is intentionally blocked (`400`).
+
+## AI Usage Log
+
+This project was built iteratively using an AI coding assistant (**Antigravity**) following a locked specification (`AGENTS.md`, `SPEC.md`, and `migrations/001_init.sql`):
+
+- **Design & Spec Lock:** Locked schema, route contracts, Express 5 safety rules, Postgres lock ordering (`orders -> riders -> dispatch_offers`), BullMQ `jobId` conventions, and Gemini 3.x tool-calling config before writing code.
+- **Implementation:** Scaffolded phases 0–8 (auth, eval hook, orders state machine, raw-body HMAC webhook, Redis GEO/Lua sweeper/batch flusher, outbox + BullMQ dispatch with 2-order batching & surge, shared-subscriber SSE tracking, grounded AI support + fallback, OpenAPI 3.1, per-actor rate limiting, and `GET /api/metrics`).
+- **Verification & Debugging:** Generated the 7 Vitest integration suites (`30` tests), GitHub Actions CI workflow (real Postgres 16 + Redis 7), `scripts/simulate.ts`, and `scripts/live-verify.ts`. Caught and fixed real issues discovered via CI and live Railway audits: cross-file `TRUNCATE`/`flushdb` parallel collisions (`vitest.config.ts`), a batching detour math bug in the Phase 4 test fixture (`1468m <= 1500m`), missing `/api/metrics` route, aggressive `/offers` polling rate limit (`offers_poll: 600/60s`), placeholder `JWT_SECRET` on Railway, and unbounded BullMQ retry/reconcile amplification.
+- **Runtime AI Feature:** `POST /api/support/ask` uses `@google/genai` (`GEMINI_MODEL=gemini-3.6-flash`, `thinking_level: "medium"` for `3.5-flash-lite`, no deprecated sampling flags, thought signatures preserved) with 4 live DB/Redis tools and a deterministic fallback.
+
 ## Live Deployment Verification Results
 
 Verified live on Railway (`https://pro-production-1266fc38.up.railway.app`, commit `68e8c2b6ab985bee757c5c20e51521d450d4bb11`):
